@@ -1,0 +1,114 @@
+name: Fork Release
+on:
+  # Every branch is built and packed the way a release is, but only main publishes one
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Releases are numbered by run, so don't let two pushes to main race each other
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  GH_TOKEN: ${{ github.token }}
+  REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  release:
+    # vpk can only build Windows installers on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Full history and tags, for the changelog
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      # Versions are <upstream version with the patch raised by one>-ron.<run>. The patch is raised because
+      # 2.0.2-ron.1 would sort below 2.0.2, and installed copies would never update to it
+      - name: Version
+        run: |
+          base=$(sed -n 's|.*<Version>\([0-9]*\.[0-9]*\.[0-9]*\)</Version>.*|\1|p' KikitanTranslator.Photino/KikitanTranslator.Photino.csproj)
+          version="${base%.*}.$((${base##*.} + 1))-ron.${{ github.run_number }}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+
+      # release-notes.md is for the release page, and CHANGELOG.html is what the app shows after it updates
+      - name: Write release notes
+        run: |
+          previous=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          {
+            echo "Unofficial build of [Kikitan Translator](https://github.com/YusufOzmen01/kikitan-translator) from this fork's \`main\` branch at ${GITHUB_SHA::7}. It includes changes that aren't in the official release and isn't supported by its developer."
+            echo
+            echo "Run \`KikitanTranslator-win-Setup.exe\` to install it. It replaces an official install and keeps its settings, and after that Kikitan Translator updates from this repo's releases. The files aren't signed, so Windows SmartScreen warns about them."
+            if [ -n "$previous" ]; then
+              echo
+              echo "### Changes since $previous"
+              git log --no-merges --format='- %s (%h)' "$previous..HEAD"
+            fi
+          } > release-notes.md
+          {
+            echo "<h2>Kikitan Translator $VERSION</h2>"
+            echo "<p>Unofficial build from ${{ github.repository }}</p>"
+            if [ -n "$previous" ]; then
+              echo "<ul>"
+              git log --no-merges --format=%s "$previous..HEAD" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s|.*|<li>&</li>|'
+              echo "</ul>"
+            fi
+          } > CHANGELOG.html
+
+      # The version upstream packs its releases with
+      - name: Install vpk
+        run: dotnet tool install -g vpk --version 1.2.0
+
+      # The previous release lets vpk build a delta package, so updates download less
+      - name: Download previous release
+        run: |
+          vpk download github --repoUrl "$REPO_URL" --token "$GH_TOKEN" --outputDir releases \
+            || echo "No previous Velopack release to build a delta from"
+
+      - name: Install npm dependencies
+        working-directory: KikitanTranslator.Photino/UserInterface
+        run: npm ci
+
+      # A Release build also runs vpk pack
+      - name: Build and package
+        run: |
+          dotnet build -c Release -r win-x64 -p:Version="$VERSION" -p:VelopackOutput="$GITHUB_WORKSPACE/releases" KikitanTranslator.Photino/
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: kikitan-translator-${{ env.VERSION }}
+          path: |
+            releases/
+            release-notes.md
+            CHANGELOG.html
+          if-no-files-found: error
+
+      # It stays a draft until the changelog is on it, so the app can't update to a release without one
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        run: |
+          vpk upload github --repoUrl "$REPO_URL" --token "$GH_TOKEN" --outputDir releases \
+            --tag "$TAG" --releaseName "$TAG" --targetCommitish "$GITHUB_SHA"
+          gh release upload "$TAG" CHANGELOG.html
+          gh release edit "$TAG" --notes-file release-notes.md --draft=false
