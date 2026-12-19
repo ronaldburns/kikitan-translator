@@ -66,9 +66,14 @@
     <Target Name="BuildAndCopyOverlay"
             AfterTargets="CopyDistToWwwroot"
             Condition="'$(Configuration)' == 'Release' AND '$(RuntimeIdentifier)' == 'win-x64'">
+        <!-- The restore gets a property of its own so that MSBuild loads the project again for the build. Otherwise a clean checkout builds without what the restore added, which includes openvr_api.dll -->
         <MSBuild
             Projects="$(MSBuildThisFileDirectory)..\KikitanTranslator.Overlay\KikitanTranslator.Overlay.csproj"
-            Targets="Restore;Build"
+            Targets="Restore"
+            Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=false;MSBuildRestoreSessionId=$([System.Guid]::NewGuid())" />
+        <MSBuild
+            Projects="$(MSBuildThisFileDirectory)..\KikitanTranslator.Overlay\KikitanTranslator.Overlay.csproj"
+            Targets="Build"
             Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=false" />
         <ItemGroup>
             <OverlayFiles Include="$(MSBuildThisFileDirectory)..\KikitanTranslator.Overlay\bin\$(Configuration)\net9.0-windows\win-x64\**\*" />
@@ -80,6 +85,7 @@
 
     <Target Name="VelopackPack"
             AfterTargets="BuildAndCopyOverlay"
+            DependsOnTargets="CopyLibcurl"
             Condition="'$(Configuration)' == 'Release' AND '$(RuntimeIdentifier)' == 'win-x64'">
         <!-- fork-release.yml sets VelopackOutput to a folder that already holds the previous release, so vpk can build a delta package from it -->
         <PropertyGroup>
@@ -91,6 +97,7 @@
 
     <Target Name="VelopackPackLinux"
             AfterTargets="CopyDistToWwwroot"
+            DependsOnTargets="CopyLibcurl"
             Condition="'$(Configuration)' == 'Release' AND '$(RuntimeIdentifier)' == 'linux-x64'">
         <RemoveDir Directories="$(OutDir)Release" />
         <RemoveDir Directories="$(OutDir)flatpak-build" />
